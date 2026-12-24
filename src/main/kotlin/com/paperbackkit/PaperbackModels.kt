@@ -198,6 +198,22 @@ data class PaperbackInstalledExtension(
 )
 
 /**
+ * Represents an available update for an installed Paperback extension.
+ */
+data class PaperbackExtensionUpdate(
+    val installed: PaperbackInstalledExtension,
+    val remote: PaperbackRepoSource
+)
+
+/**
+ * Optional host-provided handler for Paperback 0.9 `Application.executeInWebView` requests
+ * (for example, solving Cloudflare or login challenges in an Android WebView).
+ */
+fun interface PaperbackWebViewHandler {
+    suspend fun execute(requestJson: String): String?
+}
+
+/**
  * Reactive status emitted by [PaperbackChapterDownloader].
  */
 sealed class DownloadStatus {

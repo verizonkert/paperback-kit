@@ -605,4 +605,69 @@ class PaperbackKitTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun persistentStateHeadersAndWebViewHandler() = runBlocking {
+        val tempDir = Files.createTempDirectory("pb-persist-test").toFile()
+        try {
+            val script = """
+                var source = (function(e) {
+                    Application.registerInterceptor('hdr', {
+                        interceptRequest: async (req) => {
+                            req.headers = Object.assign({}, req.headers, { Referer: 'https://cdn.example.com/' });
+                            return req;
+                        },
+                        interceptResponse: async (_req, _res, buf) => buf
+                    });
+                    e.PersistSrc = {
+                        async initialise() {
+                            Application.setState('v1', 'my_key');
+                        },
+                        async getMangaDetails(id) {
+                            const wv = await Application.executeInWebView({ url: 'https://example.com/' + id });
+                            return {
+                                mangaId: id,
+                                mangaInfo: {
+                                    primaryTitle: String(Application.getState('my_key')) + ':' + String(wv && wv.token)
+                                }
+                            };
+                        }
+                    };
+                    return e;
+                })({});
+            """.trimIndent()
+
+            val src = PaperbackRepoSource(
+                id = "PersistSrc",
+                name = "PersistSrc",
+                version = "1.0.0",
+                apiVersion = PaperbackVersion.V0_9,
+                repoBaseUrl = "https://example.com",
+                scriptUrl = "https://example.com/PersistSrc/index.js"
+            )
+
+            // 1. Install, run initialise + WebView + getHeadersForUrl, then close
+            val mgr1 = PaperbackKitManager(
+                tempDir,
+                webViewHandler = PaperbackWebViewHandler { """{"token":"wv_ok"}""" }
+            )
+            val inst1 = mgr1.installFromScript(src, script)
+            val rt1 = mgr1.getOrLoadSource(inst1)
+
+            val details = rt1.getMangaDetails("m1")
+            assertEquals("v1:wv_ok", details.title)
+
+            val headers = rt1.getHeadersForUrl("https://cdn.example.com/page1.jpg")
+            assertEquals("https://cdn.example.com/", headers["Referer"])
+            rt1.close()
+
+            // 2. Recreate manager on same directory and verify state.json survived
+            val mgr2 = PaperbackKitManager(tempDir)
+            assertEquals("\"v1\"", mgr2.getStateValue("PersistSrc", "my_key"))
+            mgr2.setStateValue("PersistSrc", "custom_cfg", "dark")
+            assertEquals("dark", mgr2.getStateValue("PersistSrc", "custom_cfg"))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

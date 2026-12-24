@@ -14,7 +14,8 @@ import java.util.concurrent.ConcurrentHashMap
  */
 class PaperbackKitManager(
     private val extensionsDir: File,
-    private val httpClient: OkHttpClient = PaperbackJsRuntime.defaultHttpClient
+    private val httpClient: OkHttpClient = PaperbackJsRuntime.defaultHttpClient,
+    private val webViewHandler: PaperbackWebViewHandler? = null
 ) {
     private val json = Json {
         ignoreUnknownKeys = true
@@ -96,12 +97,14 @@ class PaperbackKitManager(
     fun getOrLoadSource(installed: PaperbackInstalledExtension): PaperbackJsRuntime {
         return runtimeCache.computeIfAbsent(installed.source.id) {
             val script = installed.scriptFile.readText(Charsets.UTF_8)
-            val store = stateStores.computeIfAbsent(installed.source.id) { ConcurrentHashMap() }
+            val store = loadOrCreateStateStore(installed.source.id)
             PaperbackJsRuntime(
                 sourceInfo = installed.source,
                 scriptContent = script,
                 httpClient = httpClient,
-                stateStore = store
+                stateStore = store,
+                webViewHandler = webViewHandler,
+                onStateChanged = { saveStateStore(installed.source.id, store) }
             )
         }
     }
@@ -116,6 +119,78 @@ class PaperbackKitManager(
     }
 
     /**
+     * Reads a persisted state value for [sourceId].
+     */
+    fun getStateValue(sourceId: String, key: String): String? {
+        return loadOrCreateStateStore(sourceId)[key]
+    }
+
+    /**
+     * Sets (or removes when `null`) a persisted state value for [sourceId].
+     */
+    fun setStateValue(sourceId: String, key: String, value: String?) {
+        val store = loadOrCreateStateStore(sourceId)
+        if (value == null) {
+            store.remove(key)
+        } else {
+            store[key] = value
+        }
+        saveStateStore(sourceId, store)
+    }
+
+    /**
+     * Clears all persisted state for [sourceId].
+     */
+    fun clearState(sourceId: String) {
+        stateStores[sourceId]?.clear()
+        val stateFile = File(extensionDir(sourceId), STATE_FILE_NAME)
+        if (stateFile.exists()) stateFile.delete()
+    }
+
+    /**
+     * Checks installed extensions against their source repositories (or an explicit list of [repoUrls])
+     * and returns those with a different/newer remote version.
+     */
+    suspend fun checkForUpdates(
+        repoUrls: List<String> = emptyList()
+    ): List<PaperbackExtensionUpdate> = withContext(Dispatchers.IO) {
+        val installed = listInstalled()
+        if (installed.isEmpty()) return@withContext emptyList()
+
+        val targetUrls = if (repoUrls.isNotEmpty()) {
+            repoUrls.map { it.trim().trimEnd('/') }.distinct()
+        } else {
+            installed.map { it.source.repoBaseUrl.trim().trimEnd('/') }.filter { it.isNotBlank() }.distinct()
+        }
+
+        val remoteSourcesByKey = LinkedHashMap<String, PaperbackRepoSource>()
+        for (url in targetUrls) {
+            val repo = runCatching { PaperbackRepoParser.fetchRepo(url, httpClient) }.getOrNull() ?: continue
+            for (src in repo.sources) {
+                remoteSourcesByKey["${src.repoBaseUrl.trimEnd('/')}/${src.id}"] = src
+                remoteSourcesByKey.putIfAbsent(src.id, src)
+            }
+        }
+
+        installed.mapNotNull { ext ->
+            val key = "${ext.source.repoBaseUrl.trimEnd('/')}/${ext.source.id}"
+            val remote = remoteSourcesByKey[key] ?: remoteSourcesByKey[ext.source.id] ?: return@mapNotNull null
+            if (remote.version != ext.source.version) {
+                PaperbackExtensionUpdate(installed = ext, remote = remote)
+            } else {
+                null
+            }
+        }
+    }
+
+    /**
+     * Downloads and installs an update returned by [checkForUpdates], preserving persisted state.
+     */
+    suspend fun updateExtension(update: PaperbackExtensionUpdate): PaperbackInstalledExtension {
+        return installFromRemote(update.remote)
+    }
+
+    /**
      * Uninstalls a locally cached extension by [sourceId].
      */
     fun uninstall(sourceId: String): Boolean {
@@ -125,6 +200,29 @@ class PaperbackKitManager(
         return if (dir.exists()) dir.deleteRecursively() else false
     }
 
+    private fun loadOrCreateStateStore(sourceId: String): ConcurrentHashMap<String, String> {
+        return stateStores.computeIfAbsent(sourceId) {
+            val map = ConcurrentHashMap<String, String>()
+            val stateFile = File(extensionDir(sourceId), STATE_FILE_NAME)
+            if (stateFile.exists()) {
+                runCatching {
+                    val decoded = json.decodeFromString<Map<String, String>>(stateFile.readText(Charsets.UTF_8))
+                    map.putAll(decoded)
+                }
+            }
+            map
+        }
+    }
+
+    private fun saveStateStore(sourceId: String, store: Map<String, String>) {
+        val dir = extensionDir(sourceId)
+        if (!dir.exists()) dir.mkdirs()
+        val stateFile = File(dir, STATE_FILE_NAME)
+        runCatching {
+            stateFile.writeText(json.encodeToString(store.toMap()), Charsets.UTF_8)
+        }
+    }
+
     private fun extensionDir(sourceId: String): File {
         val safeId = sourceId.replace(Regex("[^a-zA-Z0-9._-]"), "_")
         return File(extensionsDir, safeId)
@@ -132,5 +230,6 @@ class PaperbackKitManager(
 
     companion object {
         private const val META_FILE_NAME = "metadata.json"
+        private const val STATE_FILE_NAME = "state.json"
     }
 }

@@ -33,7 +33,9 @@ class PaperbackJsRuntime(
     val sourceInfo: PaperbackRepoSource,
     private val scriptContent: String,
     private val httpClient: OkHttpClient = defaultHttpClient,
-    private val stateStore: MutableMap<String, String> = ConcurrentHashMap()
+    private val stateStore: MutableMap<String, String> = ConcurrentHashMap(),
+    private val webViewHandler: PaperbackWebViewHandler? = null,
+    private val onStateChanged: (() -> Unit)? = null
 ) : Closeable {
 
     private val vmDispatcher = Executors.newSingleThreadExecutor { r ->
@@ -303,6 +305,59 @@ class PaperbackJsRuntime(
         return parseChapterDetails(raw, mangaId, chapterId)
     }
 
+    /**
+     * Resolves HTTP headers (e.g. `Referer`, `User-Agent`, `Cookie`) for any image or page [url]
+     * by running the extension's registered request interceptor.
+     */
+    suspend fun getHeadersForUrl(url: String): Map<String, String> {
+        val urlJson = JSONObject.quote(url)
+        val raw = runExtensionCall(
+            """
+            (async () => {
+                let req = { url: $urlJson, method: 'GET', headers: {} };
+                if (__pb_isV09) {
+                    for (const entry of __pb_interceptors) {
+                        if (entry.interceptor && typeof entry.interceptor.interceptRequest === 'function') {
+                            req = await entry.interceptor.interceptRequest(req);
+                        }
+                    }
+                } else if (__pb_ext && __pb_ext.requestManager && typeof __pb_ext.requestManager.__interceptRequest === 'function') {
+                    req = await __pb_ext.requestManager.__interceptRequest(req);
+                }
+                return JSON.stringify((req && req.headers) || {});
+            })()
+            """.trimIndent()
+        )
+        val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return emptyMap()
+        return buildMap {
+            for (k in obj.keys()) {
+                put(k, obj.optString(k))
+            }
+        }
+    }
+
+    /**
+     * Reads a persisted state value for this extension.
+     */
+    fun getStateValue(key: String): String? = stateStore[key]
+
+    /**
+     * Sets (or removes when `null`) a state value for this extension and triggers persistence.
+     */
+    fun setStateValue(key: String, value: String?) {
+        if (value == null) {
+            stateStore.remove(key)
+        } else {
+            stateStore[key] = value
+        }
+        onStateChanged?.invoke()
+    }
+
+    /**
+     * Returns a snapshot of all stored state entries for this extension.
+     */
+    fun getAllStateValues(): Map<String, String> = stateStore.toMap()
+
     private suspend fun runExtensionCall(callScript: String): String = vmMutex.withLock {
         withContext(vmDispatcher) {
             val qjs = qjsInstance ?: QuickJs.create(vmDispatcher).also {
@@ -449,7 +504,15 @@ class PaperbackJsRuntime(
             } else {
                 stateStore[key] = value
             }
+            onStateChanged?.invoke()
             null
+        }
+
+        qjs.asyncFunction("__pb_executeInWebView") { args ->
+            val handler = webViewHandler
+                ?: throw IllegalStateException("WebView execution is not available in headless runtime")
+            val reqJson = args.getOrNull(0)?.toString() ?: "{}"
+            handler.execute(reqJson)
         }
 
         qjs.function("__pb_decodeHtmlEntities") { args ->
@@ -1057,7 +1120,11 @@ class PaperbackJsRuntime(
                 },
                 sleep: (seconds) => __pb_sleep(Number(seconds || 0)),
                 formDidChange: () => {},
-                executeInWebView: async () => { throw new Error('WebView execution is not available in headless runtime'); },
+                executeInWebView: async (req) => {
+                    const out = await __pb_executeInWebView(JSON.stringify(req || {}));
+                    if (out == null) return undefined;
+                    try { return JSON.parse(out); } catch (_) { return out; }
+                },
                 Selector: (fn) => fn,
                 SelectorRegistry: class SelectorRegistry {}
             };
