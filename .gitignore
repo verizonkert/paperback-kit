@@ -3,6 +3,7 @@ build/
 .kotlin/
 local.properties
 android-sample/
+wiki/
 *.iml
 .idea/
 .DS_Store
