@@ -2,20 +2,35 @@ package com.paperbackkit
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.CacheControl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 /**
  * Fetches and parses Paperback 0.8 and 0.9 extension repository manifests (`versioning.json`)
  * as well as the compilation list at `https://paperbackextensionrepo.xyz/repos.json`.
+ *
+ * Supports HTTP conditional caching (`ETag` / `Last-Modified` / `304 Not Modified`),
+ * force refresh (`CacheControl.FORCE_NETWORK`), multi-repo fetching, and pre-download
+ * HTTP `HEAD` metadata lookups with graceful `405` / `501` fallback.
  */
 object PaperbackRepoParser {
 
     const val COMPILATION_REPOS_URL = "https://paperbackextensionrepo.xyz/repos.json"
+    private const val DEFAULT_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+
+    private data class CachedManifest(
+        val body: String,
+        val etag: String? = null,
+        val lastModified: String? = null
+    )
+
+    private val manifestCache = ConcurrentHashMap<String, CachedManifest>()
 
     val defaultHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -26,24 +41,88 @@ object PaperbackRepoParser {
     }
 
     /**
+     * Clears the in-memory HTTP conditional cache for repository manifests.
+     */
+    fun clearRepositoryCache() {
+        manifestCache.clear()
+    }
+
+    /**
      * Fetches and parses a Paperback repository's `versioning.json`.
      * Accepts either a base repo URL (e.g. `https://inkdex.github.io/extensions/0.9/stable`)
      * or a direct URL to `versioning.json`.
+     *
+     * When [forceRefresh] is `false`, sends `If-None-Match` / `If-Modified-Since` headers if
+     * cached and returns the cached manifest on HTTP `304 Not Modified`.
+     * When [forceRefresh] is `true`, bypasses conditional caching using `CacheControl.FORCE_NETWORK`.
      */
     suspend fun fetchRepo(
         repoUrl: String,
-        httpClient: OkHttpClient = defaultHttpClient
+        httpClient: OkHttpClient = defaultHttpClient,
+        forceRefresh: Boolean = false
     ): PaperbackRepoInfo = withContext(Dispatchers.IO) {
-        val trimmed = repoUrl.trim().trimEnd('/')
-        val manifestUrl = if (trimmed.endsWith(".json", ignoreCase = true)) {
-            trimmed
-        } else {
-            "$trimmed/versioning.json"
-        }
+        val manifestUrl = resolveManifestUrl(repoUrl)
         val baseUrl = manifestUrl.substringBeforeLast('/')
 
-        val body = executeGet(manifestUrl, httpClient)
+        val body = executeGetConditional(manifestUrl, httpClient, forceRefresh)
         parseVersioningJson(body, baseUrl)
+    }
+
+    /**
+     * Fetches multiple Paperback repositories independently, returning a partial-failure-safe
+     * list of [PaperbackBatchResult] entries (one per URL).
+     */
+    suspend fun fetchRepositories(
+        repoUrls: List<String>,
+        httpClient: OkHttpClient = defaultHttpClient,
+        forceRefresh: Boolean = false
+    ): List<PaperbackBatchResult<PaperbackRepoInfo>> = withContext(Dispatchers.IO) {
+        repoUrls
+            .map { it.trim().trimEnd('/') }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .map { url ->
+                try {
+                    PaperbackBatchResult.Success(url, fetchRepo(url, httpClient, forceRefresh))
+                } catch (t: Throwable) {
+                    PaperbackBatchResult.Failure(url, t)
+                }
+            }
+    }
+
+    /**
+     * Queries pre-download metadata (`Content-Length`, `Last-Modified`, `ETag`) via HTTP `HEAD`.
+     * Gracefully falls back (returns `null` without throwing) when a server responds `405` or `501`
+     * or does not support `HEAD`.
+     */
+    suspend fun fetchRemoteMetadata(
+        url: String,
+        httpClient: OkHttpClient = defaultHttpClient
+    ): PaperbackRemoteMetadata? = withContext(Dispatchers.IO) {
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", DEFAULT_USER_AGENT)
+            .head()
+            .build()
+
+        runCatching {
+            httpClient.newCall(request).execute().use { response ->
+                when (response.code) {
+                    405, 501 -> return@withContext null
+                    in 200..299 -> {
+                        val contentLength = response.header("Content-Length")?.toLongOrNull()
+                        val lastModified = response.header("Last-Modified")
+                        val etag = response.header("ETag")
+                        return@withContext PaperbackRemoteMetadata(
+                            contentLength = contentLength,
+                            lastModified = lastModified,
+                            etag = etag
+                        )
+                    }
+                    else -> return@withContext null
+                }
+            }
+        }.getOrNull()
     }
 
     /**
@@ -113,6 +192,9 @@ object PaperbackRepoParser {
                     .ifBlank { obj.optString("desc") }
                 val website = obj.optString("websiteBaseURL")
                     .ifBlank { obj.optString("website") }
+                val sha256 = obj.optString("sha256").takeIf { it.isNotBlank() }
+                val minAppVersion = obj.optString("minAppVersion").takeIf { it.isNotBlank() }
+                val maxAppVersion = obj.optString("maxAppVersion").takeIf { it.isNotBlank() }
 
                 add(
                     PaperbackRepoSource(
@@ -129,7 +211,10 @@ object PaperbackRepoParser {
                         scriptUrl = scriptUrl,
                         capabilities = capabilities,
                         intents = obj.optInt("intents", 0),
-                        developers = developers
+                        developers = developers,
+                        sha256 = sha256,
+                        minAppVersion = minAppVersion,
+                        maxAppVersion = maxAppVersion
                     )
                 )
             }
@@ -180,10 +265,54 @@ object PaperbackRepoParser {
         }
     }
 
+    private fun resolveManifestUrl(repoUrl: String): String {
+        val trimmed = repoUrl.trim().trimEnd('/')
+        return if (trimmed.endsWith(".json", ignoreCase = true)) {
+            trimmed
+        } else {
+            "$trimmed/versioning.json"
+        }
+    }
+
+    private fun executeGetConditional(
+        url: String,
+        httpClient: OkHttpClient,
+        forceRefresh: Boolean
+    ): String {
+        val cached = if (forceRefresh) null else manifestCache[url]
+        val reqBuilder = Request.Builder()
+            .url(url)
+            .header("User-Agent", DEFAULT_USER_AGENT)
+            .get()
+
+        if (forceRefresh) {
+            reqBuilder.cacheControl(CacheControl.FORCE_NETWORK)
+        } else if (cached != null) {
+            cached.etag?.let { reqBuilder.header("If-None-Match", it) }
+            cached.lastModified?.let { reqBuilder.header("If-Modified-Since", it) }
+        }
+
+        httpClient.newCall(reqBuilder.build()).execute().use { response ->
+            if (response.code == 304 && cached != null) {
+                return cached.body
+            }
+            if (!response.isSuccessful) {
+                throw IOException("HTTP ${response.code} fetching $url")
+            }
+            val body = response.body?.string() ?: throw IOException("Empty response from $url")
+            manifestCache[url] = CachedManifest(
+                body = body,
+                etag = response.header("ETag") ?: cached?.etag,
+                lastModified = response.header("Last-Modified") ?: cached?.lastModified
+            )
+            return body
+        }
+    }
+
     internal fun executeGet(url: String, httpClient: OkHttpClient): String {
         val request = Request.Builder()
             .url(url)
-            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+            .header("User-Agent", DEFAULT_USER_AGENT)
             .get()
             .build()
         httpClient.newCall(request).execute().use { response ->

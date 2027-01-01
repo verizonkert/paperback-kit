@@ -48,7 +48,10 @@ data class PaperbackRepoSource(
     val scriptUrl: String,
     val capabilities: List<Int> = emptyList(),
     val intents: Int = 0,
-    val developers: List<String> = emptyList()
+    val developers: List<String> = emptyList(),
+    val sha256: String? = null,
+    val minAppVersion: String? = null,
+    val maxAppVersion: String? = null
 )
 
 /**
@@ -202,8 +205,122 @@ data class PaperbackInstalledExtension(
  */
 data class PaperbackExtensionUpdate(
     val installed: PaperbackInstalledExtension,
-    val remote: PaperbackRepoSource
+    val remote: PaperbackRepoSource,
+    val repoUrl: String = remote.repoBaseUrl,
+    val oldVersion: String = installed.source.version,
+    val newVersion: String = remote.version,
+    val isRebuild: Boolean = false,
+    val isBreakingChange: Boolean = PaperbackVersionComparator.isMajorBump(installed.source.version, remote.version),
+    val remoteSha256: String? = remote.sha256
 )
+
+/**
+ * Convenience badge count for a list of pending extension updates.
+ */
+val List<PaperbackExtensionUpdate>.badgeCount: Int
+    get() = size
+
+/**
+ * HTTP `HEAD` (or fallback) metadata for a remote extension bundle.
+ */
+data class PaperbackRemoteMetadata(
+    val contentLength: Long? = null,
+    val lastModified: String? = null,
+    val etag: String? = null
+)
+
+/**
+ * Partial-failure-safe result for a single item in a batch fetch or update operation.
+ */
+sealed class PaperbackBatchResult<out T> {
+    abstract val id: String
+
+    data class Success<out T>(
+        override val id: String,
+        val value: T
+    ) : PaperbackBatchResult<T>()
+
+    data class Failure(
+        override val id: String,
+        val error: Throwable
+    ) : PaperbackBatchResult<Nothing>()
+}
+
+/**
+ * Compatibility filter applied when checking or selecting extension updates.
+ */
+data class PaperbackCompatibilityConfig(
+    val supportedApiVersions: Set<PaperbackVersion> = setOf(PaperbackVersion.V0_8, PaperbackVersion.V0_9),
+    val appVersion: String? = null
+) {
+    fun isCompatible(source: PaperbackRepoSource): Boolean {
+        if (source.apiVersion !in supportedApiVersions) return false
+        val current = appVersion?.takeIf { it.isNotBlank() } ?: return true
+        val min = source.minAppVersion?.takeIf { it.isNotBlank() }
+        val max = source.maxAppVersion?.takeIf { it.isNotBlank() }
+        if (min != null && PaperbackVersionComparator.compare(current, min) < 0) return false
+        if (max != null && PaperbackVersionComparator.compare(current, max) > 0) return false
+        return true
+    }
+}
+
+/**
+ * Semver-aware version comparator supporting core versions (`1.2.3`) and pre-release labels
+ * (`1.0.0-alpha.4`, `1.0.0-rc.1`).
+ */
+object PaperbackVersionComparator {
+    private data class ParsedVersion(
+        val core: List<Int>,
+        val preRelease: List<String>
+    )
+
+    private fun parse(raw: String): ParsedVersion {
+        val cleaned = raw.trim().removePrefix("v").removePrefix("V").substringBefore('+')
+        val dashIdx = cleaned.indexOf('-')
+        val corePart = if (dashIdx >= 0) cleaned.substring(0, dashIdx) else cleaned
+        val prePart = if (dashIdx >= 0) cleaned.substring(dashIdx + 1) else ""
+        val core = corePart.split('.').mapNotNull { it.toIntOrNull() }.ifEmpty { listOf(0) }
+        val pre = if (prePart.isBlank()) emptyList() else prePart.split('.').filter { it.isNotBlank() }
+        return ParsedVersion(core, pre)
+    }
+
+    fun compare(a: String, b: String): Int {
+        val va = parse(a)
+        val vb = parse(b)
+        val maxCore = maxOf(va.core.size, vb.core.size)
+        for (i in 0 until maxCore) {
+            val ai = va.core.getOrElse(i) { 0 }
+            val bi = vb.core.getOrElse(i) { 0 }
+            if (ai != bi) return ai.compareTo(bi)
+        }
+        if (va.preRelease.isEmpty() && vb.preRelease.isEmpty()) return 0
+        if (va.preRelease.isEmpty()) return 1 // release > pre-release
+        if (vb.preRelease.isEmpty()) return -1
+        val maxPre = maxOf(va.preRelease.size, vb.preRelease.size)
+        for (i in 0 until maxPre) {
+            val ap = va.preRelease.getOrNull(i) ?: return -1
+            val bp = vb.preRelease.getOrNull(i) ?: return 1
+            val an = ap.toIntOrNull()
+            val bn = bp.toIntOrNull()
+            val cmp = when {
+                an != null && bn != null -> an.compareTo(bn)
+                an != null -> -1
+                bn != null -> 1
+                else -> ap.compareTo(bp, ignoreCase = true)
+            }
+            if (cmp != 0) return cmp
+        }
+        return 0
+    }
+
+    fun isNewer(candidate: String, current: String): Boolean = compare(candidate, current) > 0
+
+    fun isMajorBump(oldVersion: String, newVersion: String): Boolean {
+        val oldMajor = parse(oldVersion).core.firstOrNull() ?: 0
+        val newMajor = parse(newVersion).core.firstOrNull() ?: 0
+        return newMajor > oldMajor
+    }
+}
 
 /**
  * Optional host-provided handler for Paperback 0.9 `Application.executeInWebView` requests

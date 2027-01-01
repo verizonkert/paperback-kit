@@ -66,7 +66,7 @@ class PaperbackJsRuntime(
                             id: String(s.id || ''),
                             title: String(s.title || ''),
                             subtitle: s.subtitle != null ? String(s.subtitle) : null,
-                            type: String(s.type || 'simpleCarousel')
+                            type: (s.type !== undefined && s.type !== null) ? String(s.type) : 'simpleCarousel'
                         })));
                     }
                     return '[]';
@@ -540,6 +540,45 @@ class PaperbackJsRuntime(
         qjs.function("__pb_randomUUID") {
             java.util.UUID.randomUUID().toString()
         }
+
+        qjs.function("__pb_md5Hex") { args ->
+            val b64 = args.getOrNull(0)?.toString().orEmpty()
+            val bytes = runCatching { Base64.getDecoder().decode(b64) }.getOrDefault(ByteArray(0))
+            val digest = java.security.MessageDigest.getInstance("MD5").digest(bytes)
+            buildString(digest.size * 2) {
+                for (b in digest) {
+                    val v = b.toInt() and 0xff
+                    append("0123456789abcdef"[v ushr 4])
+                    append("0123456789abcdef"[v and 0x0f])
+                }
+            }
+        }
+
+        qjs.function("__pb_aesCbcEncrypt") { args ->
+            val key = Base64.getDecoder().decode(args.getOrNull(0)?.toString().orEmpty())
+            val iv = Base64.getDecoder().decode(args.getOrNull(1)?.toString().orEmpty())
+            val data = Base64.getDecoder().decode(args.getOrNull(2)?.toString().orEmpty())
+            val cipher = javax.crypto.Cipher.getInstance("AES/CBC/PKCS5Padding")
+            cipher.init(
+                javax.crypto.Cipher.ENCRYPT_MODE,
+                javax.crypto.spec.SecretKeySpec(key, "AES"),
+                javax.crypto.spec.IvParameterSpec(iv)
+            )
+            Base64.getEncoder().encodeToString(cipher.doFinal(data))
+        }
+
+        qjs.function("__pb_aesCbcDecrypt") { args ->
+            val key = Base64.getDecoder().decode(args.getOrNull(0)?.toString().orEmpty())
+            val iv = Base64.getDecoder().decode(args.getOrNull(1)?.toString().orEmpty())
+            val data = Base64.getDecoder().decode(args.getOrNull(2)?.toString().orEmpty())
+            val cipher = javax.crypto.Cipher.getInstance("AES/CBC/PKCS5Padding")
+            cipher.init(
+                javax.crypto.Cipher.DECRYPT_MODE,
+                javax.crypto.spec.SecretKeySpec(key, "AES"),
+                javax.crypto.spec.IvParameterSpec(iv)
+            )
+            Base64.getEncoder().encodeToString(cipher.doFinal(data))
+        }
     }
 
     private fun executeHttp(reqJson: String): String {
@@ -752,7 +791,7 @@ class PaperbackJsRuntime(
             title = o.optString("title"),
             imageUrl = o.optString("imageUrl"),
             subtitle = o.optString("subtitle").takeIf { it.isNotBlank() && it != "null" },
-            synopsis = o.optString("synopsis").takeIf { it.isNotBlank() && it != "null" },
+            synopsis = o.optString("synopsis").trim().takeIf { it.isNotBlank() && it != "null" },
             author = o.optString("author").takeIf { it.isNotBlank() && it != "null" },
             artist = o.optString("artist").takeIf { it.isNotBlank() && it != "null" },
             status = o.optString("status").takeIf { it.isNotBlank() && it != "null" },
@@ -838,12 +877,62 @@ class PaperbackJsRuntime(
             if (typeof globalThis.btoa === 'undefined') {
                 globalThis.btoa = function(s) { return __pb_base64Encode(String(s)); };
             }
+            function __pb_bytesToBase64(input) {
+                if (typeof input === 'string') return __pb_base64Encode(input);
+                let arr;
+                if (input instanceof Uint8Array) {
+                    arr = input;
+                } else if (ArrayBuffer.isView(input)) {
+                    arr = new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+                } else if (input instanceof ArrayBuffer) {
+                    arr = new Uint8Array(input);
+                } else {
+                    arr = new Uint8Array(0);
+                }
+                let bin = '';
+                for (let i = 0; i < arr.length; i++) bin += String.fromCharCode(arr[i]);
+                return __pb_base64Encode(bin);
+            }
             if (typeof globalThis.crypto === 'undefined') {
                 globalThis.crypto = {
                     randomUUID: function() { return __pb_randomUUID(); },
                     getRandomValues: function(arr) {
                         for (let i = 0; i < arr.length; i++) arr[i] = Math.floor(Math.random() * 256);
                         return arr;
+                    }
+                };
+            }
+            if (typeof globalThis.crypto.subtle === 'undefined') {
+                globalThis.crypto.subtle = {
+                    importKey: async function(format, keyData, algorithm, extractable, keyUsages) {
+                        const name = typeof algorithm === 'string' ? algorithm : (algorithm && algorithm.name) || '';
+                        return {
+                            type: 'secret',
+                            extractable: !!extractable,
+                            algorithm: { name: String(name) },
+                            usages: Array.isArray(keyUsages) ? keyUsages.slice() : [],
+                            _rawBase64: __pb_bytesToBase64(keyData)
+                        };
+                    },
+                    encrypt: async function(algorithm, key, data) {
+                        const name = String(typeof algorithm === 'string' ? algorithm : (algorithm && algorithm.name) || '').toUpperCase();
+                        if (name !== 'AES-CBC') {
+                            throw new Error('Unsupported subtle.encrypt algorithm: ' + name);
+                        }
+                        const ivB64 = __pb_bytesToBase64(algorithm && algorithm.iv);
+                        const dataB64 = __pb_bytesToBase64(data);
+                        const outB64 = __pb_aesCbcEncrypt(key._rawBase64, ivB64, dataB64);
+                        return __pb_base64ToArrayBuffer(outB64);
+                    },
+                    decrypt: async function(algorithm, key, data) {
+                        const name = String(typeof algorithm === 'string' ? algorithm : (algorithm && algorithm.name) || '').toUpperCase();
+                        if (name !== 'AES-CBC') {
+                            throw new Error('Unsupported subtle.decrypt algorithm: ' + name);
+                        }
+                        const ivB64 = __pb_bytesToBase64(algorithm && algorithm.iv);
+                        const dataB64 = __pb_bytesToBase64(data);
+                        const outB64 = __pb_aesCbcDecrypt(key._rawBase64, ivB64, dataB64);
+                        return __pb_base64ToArrayBuffer(outB64);
                     }
                 };
             }
@@ -1100,6 +1189,13 @@ class PaperbackJsRuntime(
                 filterAdultTitles: false,
                 base64Decode: (s) => atob(String(s || '')),
                 base64Encode: (s) => btoa(String(s || '')),
+                crypto_md5Hash: (input) => {
+                    if (typeof input === 'string') {
+                        const bytes = new TextEncoder().encode(input);
+                        return __pb_md5Hex(__pb_bytesToBase64(bytes));
+                    }
+                    return __pb_md5Hex(__pb_bytesToBase64(input));
+                },
                 decodeHTMLEntities: (s) => __pb_decodeHtmlEntities(String(s || '')),
                 getDefaultUserAgent: async () => ${JSONObject.quote(DEFAULT_USER_AGENT)},
                 getState: (key) => {
@@ -1137,7 +1233,7 @@ class PaperbackJsRuntime(
                     mangaId: String(it.mangaId || it.id || it.name || ''),
                     title: String(it.title || it.name || it.label || ''),
                     imageUrl: String(it.imageUrl || it.image || ''),
-                    subtitle: it.subtitle != null ? String(it.subtitle) : null,
+                    subtitle: it.subtitle != null ? String(it.subtitle) : (it.supertitle != null ? String(it.supertitle) : null),
                     contentRating: String(it.contentRating || 'UNKNOWN'),
                     metadata: it.searchQuery !== undefined ? it.searchQuery : (it.metadata !== undefined ? it.metadata : null)
                 }));

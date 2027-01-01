@@ -8,10 +8,13 @@ A lightweight Kotlin/JVM library for loading and executing **Paperback 0.8 and 0
 
 ## Features
 
-- **Unified 0.8 & 0.9 Runtime (`PaperbackJsRuntime`)**: Runs both Paperback 0.8 (`Sources.*`, `App.*`, `cheerio`) and Paperback 0.9 (`source.*`, `Application.*`) JS bundles behind one clean Kotlin suspend API.
+- **Unified 0.8 & 0.9 Runtime (`PaperbackJsRuntime`)**: Runs both Paperback 0.8 (`Sources.*`, `App.*`, `cheerio`) and Paperback 0.9 (`source.*`, `Application.*`) JS bundles behind one clean Kotlin suspend API. Includes `Application.crypto_md5Hash`, `crypto.subtle` (`AES-CBC` `importKey` / `encrypt` / `decrypt`), numeric `DiscoverSectionType` enum support, `supertitle` mapping, and trimmed synopses.
 - **Jsoup-Backed Cheerio Bridge (`JsoupCheerioBridge`)**: Provides `cheerio.load(html)` with jQuery-style selectors and DOM traversal backed by Jsoup.
-- **Repository & Compilation Parser (`PaperbackRepoParser`)**: Fetches and parses `versioning.json` from any Paperback 0.8 or 0.9 repo, plus the compilation list from [`paperbackextensionrepo.xyz`](https://paperbackextensionrepo.xyz/).
-- **Extension Manager (`PaperbackKitManager`)**: Installs, caches, discovers, manages state, and uninstalls extensions in any `java.io.File` directory.
+- **Repository & Compilation Parser (`PaperbackRepoParser`)**: Fetches and parses `versioning.json` from any Paperback 0.8 or 0.9 repo with `ETag` / `Last-Modified` / `304` conditional caching, `forceRefresh`, `clearRepositoryCache()`, standalone `fetchRepositories(...)`, `HEAD` metadata (`fetchRemoteMetadata`) with `405`/`501` fallback, plus the compilation list from [`paperbackextensionrepo.xyz`](https://paperbackextensionrepo.xyz/).
+- **Safe Extension Manager (`PaperbackKitManager`)**: Installs, caches, updates, rolls back, manages state (`state.json`), and uninstalls extensions with:
+  - Semver & pre-release comparison (`PaperbackVersionComparator`), compatibility filtering (`PaperbackCompatibilityConfig`), multi-repo highest-version selection, `sha256` same-version rebuild detection (`isRebuild`), breaking-change flag (`isBreakingChange`), and `badgeCount`.
+  - Atomic `.part`/`.tmp` downloads, `.download_cache` (`clearDownloadCache()`, `removeCachedItem(sourceId, keepVersion)`), HTTP `Range`/`206` resume (`If-Range`), `416` recovery, optional SHA-256 verification, transient `IOException` retries, size guards, progress callbacks, and path-traversal protection.
+  - Per-item `Mutex` locks, runtime eviction before swapping files, automatic rollback on failed downloads/checksums, reversible multi-version rollback (`canRollback`, `listRollbackVersions`, `rollback`), backup cleanup on uninstall, and partial-failure-safe `updateMany` / `updateAll` (with `includeBreaking`).
 - **Offline Chapter Downloader (`PaperbackChapterDownloader`)**: Downloads chapter pages with custom headers and reactive `Flow<DownloadStatus>` progress.
 
 ## Installation
@@ -23,7 +26,7 @@ A lightweight Kotlin/JVM library for loading and executing **Paperback 0.8 and 0
 Add `mavenLocal()` to `settings.gradle.kts` and depend on:
 ```kotlin
 dependencies {
-    implementation("com.github.verizonkert:paperback-kit:0.1.0")
+    implementation("com.github.verizonkert:paperback-kit:0.2.0")
 }
 ```
 
