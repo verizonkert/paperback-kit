@@ -1,0 +1,178 @@
+{
+  "formatVersion": "1.1",
+  "component": {
+    "group": "com.github.verizonkert",
+    "module": "paperback-kit",
+    "version": "0.2.0",
+    "attributes": {
+      "org.gradle.status": "release"
+    }
+  },
+  "createdBy": {
+    "gradle": {
+      "version": "8.11.1"
+    }
+  },
+  "variants": [
+    {
+      "name": "apiElements",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.jvm.environment": "standard-jvm",
+        "org.gradle.jvm.version": 17,
+        "org.gradle.libraryelements": "jar",
+        "org.gradle.usage": "java-api",
+        "org.jetbrains.kotlin.platform.type": "jvm"
+      },
+      "dependencies": [
+        {
+          "group": "org.jetbrains.kotlinx",
+          "module": "kotlinx-coroutines-core",
+          "version": {
+            "requires": "1.10.1"
+          }
+        },
+        {
+          "group": "com.squareup.okhttp3",
+          "module": "okhttp",
+          "version": {
+            "requires": "4.12.0"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.4.21"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "paperback-kit-0.2.0.jar",
+          "url": "paperback-kit-0.2.0.jar",
+          "size": 354298,
+          "sha512": "9f3e1ad35a1995d6b257630f3fd0c7874e83b99c85192936db573e395d9ff1aa9917cd40b6e288098cae932b05276ff4976a44a4769ab43aff721c4b162211a2",
+          "sha256": "bb127aabbede5c603246e2b1b25b2eb30904a074d6d0f2403503a5994d54f0a6",
+          "sha1": "e4662986b0a3c15b2334759731ed1a8848fdd79f",
+          "md5": "610c765b406e0c21f4a3f1e2166bc8cb"
+        }
+      ]
+    },
+    {
+      "name": "runtimeElements",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.jvm.environment": "standard-jvm",
+        "org.gradle.jvm.version": 17,
+        "org.gradle.libraryelements": "jar",
+        "org.gradle.usage": "java-runtime",
+        "org.jetbrains.kotlin.platform.type": "jvm"
+      },
+      "dependencies": [
+        {
+          "group": "org.jetbrains.kotlinx",
+          "module": "kotlinx-serialization-json",
+          "version": {
+            "requires": "1.7.3"
+          }
+        },
+        {
+          "group": "io.github.dokar3",
+          "module": "quickjs-kt",
+          "version": {
+            "requires": "1.1.0"
+          }
+        },
+        {
+          "group": "org.jsoup",
+          "module": "jsoup",
+          "version": {
+            "requires": "1.18.1"
+          }
+        },
+        {
+          "group": "org.json",
+          "module": "json",
+          "version": {
+            "requires": "20240303"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlinx",
+          "module": "kotlinx-coroutines-core",
+          "version": {
+            "requires": "1.10.1"
+          }
+        },
+        {
+          "group": "com.squareup.okhttp3",
+          "module": "okhttp",
+          "version": {
+            "requires": "4.12.0"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.4.21"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "paperback-kit-0.2.0.jar",
+          "url": "paperback-kit-0.2.0.jar",
+          "size": 354298,
+          "sha512": "9f3e1ad35a1995d6b257630f3fd0c7874e83b99c85192936db573e395d9ff1aa9917cd40b6e288098cae932b05276ff4976a44a4769ab43aff721c4b162211a2",
+          "sha256": "bb127aabbede5c603246e2b1b25b2eb30904a074d6d0f2403503a5994d54f0a6",
+          "sha1": "e4662986b0a3c15b2334759731ed1a8848fdd79f",
+          "md5": "610c765b406e0c21f4a3f1e2166bc8cb"
+        }
+      ]
+    },
+    {
+      "name": "sourcesElements",
+      "attributes": {
+        "org.gradle.category": "documentation",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.docstype": "sources",
+        "org.gradle.usage": "java-runtime"
+      },
+      "files": [
+        {
+          "name": "paperback-kit-0.2.0-sources.jar",
+          "url": "paperback-kit-0.2.0-sources.jar",
+          "size": 30002,
+          "sha512": "4ce87ae0a3d020dc8069415b2c63e5bd4ba31f7b68715a7a60b1f4f9432caecb2a441cb81d820fe1aff1d4d322ac747c67be5135b9edba1b6f240a6bb50f5ab2",
+          "sha256": "49e527b487e4df78c3f940a88687c63f954ee2bd99133c83d51ec58010543f61",
+          "sha1": "3c580552a6de3fd8c66255016f4c945c7c016eab",
+          "md5": "97e26bc9b295c7cfb235da1af843e35d"
+        }
+      ]
+    },
+    {
+      "name": "javadocElements",
+      "attributes": {
+        "org.gradle.category": "documentation",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.docstype": "javadoc",
+        "org.gradle.usage": "java-runtime"
+      },
+      "files": [
+        {
+          "name": "paperback-kit-0.2.0-javadoc.jar",
+          "url": "paperback-kit-0.2.0-javadoc.jar",
+          "size": 261,
+          "sha512": "22c8ec4b6c112a34e26489260db23f232d620471925bdeeb37966a7831dcf1b11f79aaea13d5e23c56700ce4ca751f223f9bebcf9eb901437e84ff785f8eac87",
+          "sha256": "46a8d0bea2b15dce0f42886a8e1740fc77aacbf89d7965c2f0f4fd775f1a32e2",
+          "sha1": "5912b9093ccfd8005a03cecb54392da429025a7b",
+          "md5": "05d4354b165cd40a5883b7a560f50aaf"
+        }
+      ]
+    }
+  ]
+}
